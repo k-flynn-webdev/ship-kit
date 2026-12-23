@@ -1,0 +1,69 @@
+name: self-test
+
+# ship-kit ships itself: the same chain an app uses, with a fake deploy and its own tag.
+# Run 1 has no tag, so it ships and makes the tag. Run 2 on the same commit finds 0 waiting
+# and must stop. That proves both paths of the gate and that mark-live writes the tag.
+on:
+    push:
+        branches: [main]
+        paths: [".github/workflows/**"]
+    workflow_dispatch:
+
+concurrency:
+    group: self-test
+    cancel-in-progress: false
+
+jobs:
+    reset:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Delete the test tag, so run 1 is a first ship
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  curl -sS -o /dev/null -w '%{http_code}\n' -X DELETE \
+                      -H "Authorization: Bearer $GH_TOKEN" \
+                      "${{ github.api_url }}/repos/${{ github.repository }}/git/refs/tags/selftest-live"
+
+    gate-1:
+        needs: reset
+        uses: ./.github/workflows/gate.yml
+        with:
+            tag: selftest-live
+
+    deploy-1:
+        needs: gate-1
+        if: needs.gate-1.outputs.ship == 'true'
+        runs-on: ubuntu-latest
+        steps:
+            - run: echo "A real app deploys here."
+
+    mark-1:
+        needs: deploy-1
+        uses: ./.github/workflows/mark-live.yml
+        permissions:
+            contents: write
+        with:
+            tag: selftest-live
+
+    gate-2:
+        needs: mark-1
+        uses: ./.github/workflows/gate.yml
+        with:
+            tag: selftest-live
+
+    check:
+        needs: [gate-1, gate-2]
+        if: always()
+        runs-on: ubuntu-latest
+        steps:
+            - name: Run 1 ships (no tag), run 2 stops (0 waiting)
+              env:
+                  SHIP_1: ${{ needs.gate-1.outputs.ship }}
+                  SHIP_2: ${{ needs.gate-2.outputs.ship }}
+                  WAITING_2: ${{ needs.gate-2.outputs.waiting }}
+              run: |
+                  echo "run 1: ship=$SHIP_1 · run 2: ship=$SHIP_2 waiting=$WAITING_2"
+                  [ "$SHIP_1" = "true" ] && [ "$SHIP_2" = "false" ] && [ "$WAITING_2" = "0" ]

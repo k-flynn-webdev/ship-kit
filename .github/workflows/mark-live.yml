@@ -1,0 +1,41 @@
+name: mark-live
+
+# Moves the live tag to the commit this run shipped. Run it after the app's deploy job
+# passes, so the gate counts from what is really live. The caller must give this job
+# "contents: write", because it writes a tag.
+on:
+    workflow_call:
+        inputs:
+            tag:
+                description: "The tag that marks the live commit. Use the same value as the gate."
+                type: string
+                default: live
+            runs-on:
+                description: 'Runner labels as JSON, e.g. ["vps-prod-01-contabo"].'
+                type: string
+                default: '"ubuntu-latest"'
+
+jobs:
+    mark-live:
+        runs-on: ${{ fromJSON(inputs.runs-on) }}
+        permissions:
+            contents: write
+        steps:
+            - name: Move the live tag
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  API: ${{ github.api_url }}/repos/${{ github.repository }}
+                  TAG: ${{ inputs.tag }}
+              run: |
+                  set -euo pipefail
+                  auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
+                  # Move the tag if it exists, else make it. A lightweight tag points straight at the commit.
+                  code=$(curl -sS -o /dev/null -w '%{http_code}' "${auth[@]}" -X PATCH \
+                      "$API/git/refs/tags/$TAG" -d "{\"sha\":\"$GITHUB_SHA\",\"force\":true}")
+                  if [ "$code" = "422" ] || [ "$code" = "404" ]; then
+                      code=$(curl -sS -o /dev/null -w '%{http_code}' "${auth[@]}" -X POST \
+                          "$API/git/refs" -d "{\"ref\":\"refs/tags/$TAG\",\"sha\":\"$GITHUB_SHA\"}")
+                  fi
+                  [ "$code" = "200" ] || [ "$code" = "201" ] || { echo "GitHub answered $code; the tag did not move."; exit 1; }
+                  msg="🟢 Live: \`$TAG\` now points at ${GITHUB_SHA:0:7}."
+                  echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"

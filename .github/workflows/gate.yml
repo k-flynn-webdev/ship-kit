@@ -1,0 +1,95 @@
+name: gate
+
+# Decides if an app ships now. It counts the commits on the default branch since the
+# commit that the live tag points at (the last commit that went live).
+#
+# Use it from the app's ship workflow, before the app's own checks and deploy jobs:
+#   gate (this) ─► app checks ─► app deploy ─► mark-live
+# The jobs after it run only when its "ship" output is "true".
+# See README.md for the full caller.
+on:
+    workflow_call:
+        inputs:
+            force:
+                description: "Ship even when nothing waits."
+                type: boolean
+                default: false
+            min-commits:
+                description: "How many commits must wait before the gate ships. Raise it to batch deploys."
+                type: number
+                default: 1
+            tag:
+                description: "The tag that marks the live commit. mark-live moves it after each deploy."
+                type: string
+                default: live
+            runs-on:
+                description: 'Runner labels as JSON, e.g. ["vps-prod-01-contabo"]. A self-hosted runner uses no Actions minutes.'
+                type: string
+                default: '"ubuntu-latest"'
+        outputs:
+            ship:
+                description: '"true" when the app must ship now, else "false".'
+                value: ${{ jobs.gate.outputs.ship }}
+            waiting:
+                description: "How many commits wait since the live tag. Empty when there is no live tag yet."
+                value: ${{ jobs.gate.outputs.waiting }}
+
+jobs:
+    gate:
+        runs-on: ${{ fromJSON(inputs.runs-on) }}
+        permissions:
+            contents: read
+        outputs:
+            ship: ${{ steps.decide.outputs.ship }}
+            waiting: ${{ steps.decide.outputs.waiting }}
+        steps:
+            - name: Count commits since the live tag
+              id: decide
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  API: ${{ github.api_url }}/repos/${{ github.repository }}
+                  FORCE: ${{ inputs.force }}
+                  MIN: ${{ inputs.min-commits }}
+                  TAG: ${{ inputs.tag }}
+              run: |
+                  set -euo pipefail
+                  say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+                  out() { echo "$1" >> "$GITHUB_OUTPUT"; }
+
+                  auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
+
+                  # Ship only the default branch. A manual run on another branch must not go live.
+                  # Ask the API for it: a scheduled run's event has no repository details.
+                  DEFAULT_BRANCH=$(curl -fsS "${auth[@]}" "$API" | jq -r '.default_branch')
+                  if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+                      say "🔴 Not shipping: this run is on $GITHUB_REF, not $DEFAULT_BRANCH."
+                      out "ship=false"; out "waiting="
+                      exit 0
+                  fi
+
+                  # The compare call takes the tag name as its base. A 404 means there is no tag yet.
+                  body=$(mktemp)
+                  code=$(curl -sS -o "$body" -w '%{http_code}' "${auth[@]}" \
+                      "$API/compare/$TAG...$GITHUB_SHA")
+                  case "$code" in
+                      200) waiting=$(jq -r '.ahead_by' "$body") ;;
+                      404) waiting="" ;;
+                      *) echo "GitHub answered $code:"; cat "$body"; exit 1 ;;
+                  esac
+                  out "waiting=$waiting"
+                  short=${GITHUB_SHA:0:7}
+
+                  if [ "$FORCE" = "true" ]; then
+                      say "🟢 Shipping $short: forced."
+                      out "ship=true"
+                  elif [ -z "$waiting" ]; then
+                      # First run in an app: no live tag yet, so ship and let mark-live make it.
+                      say "🟢 Shipping $short: no \`$TAG\` tag yet (first ship)."
+                      out "ship=true"
+                  elif [ "$waiting" -ge "$MIN" ]; then
+                      say "🟢 Shipping $short: $waiting commit(s) wait since \`$TAG\`."
+                      out "ship=true"
+                  else
+                      say "⚪ Nothing to ship: $waiting commit(s) wait, $MIN needed. Run by hand with force to ship anyway."
+                      out "ship=false"
+                  fi
