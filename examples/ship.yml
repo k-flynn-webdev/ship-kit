@@ -1,0 +1,45 @@
+# Copy this file to .github/workflows/ship.yml in an app. Then:
+#   1. Make the app's checks and deploy workflows callable: add "workflow_call:" under "on:".
+#   2. Remove the "push:" trigger from the app's deploy workflow. Merges do not deploy now.
+name: ship
+
+on:
+    schedule:
+        # Three times a day: 06:00, 12:00 and 18:00 UTC. A run ships only when commits wait.
+        - cron: "0 6,12,18 * * *"
+    workflow_dispatch:
+        inputs:
+            force:
+                description: "Ship even when nothing waits"
+                type: boolean
+                default: false
+
+# One run at a time. A late scheduled run waits, then counts again.
+concurrency:
+    group: ship
+    cancel-in-progress: false
+
+jobs:
+    gate:
+        uses: k-flynn-webdev/ship-kit/.github/workflows/gate.yml@v1
+        with:
+            force: ${{ inputs.force == true }}
+            runs-on: '["vps-prod-01-contabo"]'
+
+    checks:
+        needs: gate
+        if: needs.gate.outputs.ship == 'true'
+        uses: ./.github/workflows/checks.yml
+
+    deploy:
+        needs: checks
+        uses: ./.github/workflows/deploy.yml
+        secrets: inherit
+
+    mark-live:
+        needs: deploy
+        uses: k-flynn-webdev/ship-kit/.github/workflows/mark-live.yml@v1
+        permissions:
+            contents: write
+        with:
+            runs-on: '["vps-prod-01-contabo"]'
