@@ -1,0 +1,19 @@
+name: health-check
+description: "Waits after a deploy, then fails unless each container is running, healthy and has not restarted."
+
+inputs:
+    containers:
+        description: "Container names, separated by spaces."
+        required: true
+    wait-seconds:
+        description: "How long to wait before the check."
+        default: "120"
+
+runs:
+    using: composite
+    steps:
+        - shell: bash
+          env:
+              CONTAINERS: ${{ inputs.containers }}
+              WAIT: ${{ inputs.wait-seconds }}
+          run: bash "$GITHUB_ACTION_PATH/check.sh"
