@@ -1,0 +1,61 @@
+name: test-health-check
+
+# Runs the health check against real containers: one good, one that must fail.
+on:
+    pull_request:
+        paths: ["health-check/**", ".github/workflows/test-health-check.yml"]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    test:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - name: Start a good and a bad container
+              run: |
+                  run() { docker run -d --name "$1" --health-interval 2s --health-retries 2 --health-cmd "$2" alpine:3 sleep 600; }
+                  run good true
+                  run bad false
+                  docker run -d --name no-check alpine:3 sleep 600
+
+            - name: A healthy container passes
+              uses: ./health-check
+              with:
+                  containers: good
+                  wait-seconds: "10"
+
+            - name: An unhealthy container fails
+              id: bad
+              continue-on-error: true
+              uses: ./health-check
+              with:
+                  containers: good bad
+                  wait-seconds: "1"
+
+            - name: A container with no healthcheck fails
+              id: no-check
+              continue-on-error: true
+              uses: ./health-check
+              with:
+                  containers: no-check
+                  wait-seconds: "1"
+
+            - name: A missing container fails
+              id: missing
+              continue-on-error: true
+              uses: ./health-check
+              with:
+                  containers: not-there
+                  wait-seconds: "1"
+
+            - name: All three bad cases failed
+              env:
+                  BAD: ${{ steps.bad.outcome }}
+                  NO_CHECK: ${{ steps.no-check.outcome }}
+                  MISSING: ${{ steps.missing.outcome }}
+              run: |
+                  echo "bad=$BAD no-check=$NO_CHECK missing=$MISSING"
+                  [ "$BAD" = failure ] && [ "$NO_CHECK" = failure ] && [ "$MISSING" = failure ]
